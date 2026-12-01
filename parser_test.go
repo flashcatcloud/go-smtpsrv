@@ -550,3 +550,185 @@ func TestParseEmailMultipartMixedBuffersAttachmentAndCharsetTransform(t *testing
 		t.Errorf("Attachments[1].Data = %x, want %x", gotBin, binData)
 	}
 }
+
+func TestParseEmailMultipartMixedMessageRFC822Attachment(t *testing.T) {
+	innerMsg := "From: original@example.com\r\n" +
+		"To: user@example.com\r\n" +
+		"Subject: Original Message\r\n" +
+		"\r\n" +
+		"inner body"
+
+	tests := []struct {
+		name         string
+		partHeaders  string
+		wantFilename string
+	}{
+		{
+			name: "disposition attachment without filename or transfer encoding",
+			partHeaders: "Content-Type: Message/RFC822\r\n" +
+				"Content-Disposition: attachment; creation-date=\"Mon, 01 Jan 2024 00:00:00 GMT\"\r\n",
+			wantFilename: "",
+		},
+		{
+			name:         "bare message/rfc822 without disposition or transfer encoding",
+			partHeaders:  "Content-Type: message/rfc822\r\n",
+			wantFilename: "",
+		},
+		{
+			name: "message/rfc822 with filename",
+			partHeaders: "Content-Type: message/rfc822\r\n" +
+				"Content-Disposition: attachment; filename=\"forwarded.eml\"\r\n",
+			wantFilename: "forwarded.eml",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eml := "From: sender@example.com\r\n" +
+				"To: recipient@example.com\r\n" +
+				"Subject: Forwarded Report\r\n" +
+				"MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/mixed; boundary=\"mix\"\r\n" +
+				"\r\n" +
+				"--mix\r\n" +
+				"Content-Type: multipart/alternative; boundary=\"alt\"\r\n" +
+				"\r\n" +
+				"--alt\r\n" +
+				"Content-Type: text/plain; charset=\"utf-8\"\r\n" +
+				"\r\n" +
+				"outer plain\r\n" +
+				"--alt\r\n" +
+				"Content-Type: text/html; charset=\"utf-8\"\r\n" +
+				"\r\n" +
+				"<p>outer html</p>\r\n" +
+				"--alt--\r\n" +
+				"--mix\r\n" +
+				tt.partHeaders +
+				"\r\n" +
+				innerMsg + "\r\n" +
+				"--mix\r\n" +
+				"Content-Type: text/plain; charset=\"utf-8\"\r\n" +
+				"\r\n" +
+				"tail text\r\n" +
+				"--mix--\r\n"
+
+			email, err := ParseEmail(bytes.NewReader([]byte(eml)))
+			if err != nil {
+				t.Fatalf("ParseEmail() error = %v", err)
+			}
+			if email.TextBody != "outer plaintail text" {
+				t.Errorf("TextBody = %q, want %q", email.TextBody, "outer plaintail text")
+			}
+			if email.HTMLBody != "<p>outer html</p>" {
+				t.Errorf("HTMLBody = %q, want %q", email.HTMLBody, "<p>outer html</p>")
+			}
+			if len(email.EmbeddedFiles) != 0 {
+				t.Fatalf("expected 0 embedded files, got %d", len(email.EmbeddedFiles))
+			}
+			if len(email.Attachments) != 1 {
+				t.Fatalf("expected 1 attachment, got %d", len(email.Attachments))
+			}
+			if email.Attachments[0].ContentType != "message/rfc822" {
+				t.Errorf("ContentType = %q, want %q", email.Attachments[0].ContentType, "message/rfc822")
+			}
+			if email.Attachments[0].Filename != tt.wantFilename {
+				t.Errorf("Filename = %q, want %q", email.Attachments[0].Filename, tt.wantFilename)
+			}
+			got, err := io.ReadAll(email.Attachments[0].Data)
+			if err != nil {
+				t.Fatalf("ReadAll(Attachments[0].Data) error = %v", err)
+			}
+			if string(got) != innerMsg {
+				t.Errorf("Attachments[0].Data = %q, want %q", string(got), innerMsg)
+			}
+		})
+	}
+}
+
+func TestParseEmailMultipartMixedAttachmentDispositionWithoutFilename(t *testing.T) {
+	tests := []struct {
+		name        string
+		disposition string
+	}{
+		{
+			name:        "bare attachment disposition",
+			disposition: "Content-Disposition: attachment\r\n",
+		},
+		{
+			name:        "attachment disposition with invalid parameter",
+			disposition: "Content-Disposition: attachment; filename=unquoted report.bin\r\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eml := "From: sender@example.com\r\n" +
+				"To: recipient@example.com\r\n" +
+				"Subject: Unnamed Attachment\r\n" +
+				"MIME-Version: 1.0\r\n" +
+				"Content-Type: multipart/mixed; boundary=\"mix\"\r\n" +
+				"\r\n" +
+				"--mix\r\n" +
+				"Content-Type: text/plain; charset=\"utf-8\"\r\n" +
+				"\r\n" +
+				"body\r\n" +
+				"--mix\r\n" +
+				"Content-Type: application/octet-stream\r\n" +
+				tt.disposition +
+				"\r\n" +
+				"raw-payload\r\n" +
+				"--mix--\r\n"
+
+			email, err := ParseEmail(bytes.NewReader([]byte(eml)))
+			if err != nil {
+				t.Fatalf("ParseEmail() error = %v", err)
+			}
+			if email.TextBody != "body" {
+				t.Errorf("TextBody = %q, want %q", email.TextBody, "body")
+			}
+			if len(email.Attachments) != 1 {
+				t.Fatalf("expected 1 attachment, got %d", len(email.Attachments))
+			}
+			if email.Attachments[0].ContentType != "application/octet-stream" {
+				t.Errorf("ContentType = %q, want %q", email.Attachments[0].ContentType, "application/octet-stream")
+			}
+			if email.Attachments[0].Filename != "" {
+				t.Errorf("Filename = %q, want empty", email.Attachments[0].Filename)
+			}
+			got, err := io.ReadAll(email.Attachments[0].Data)
+			if err != nil {
+				t.Fatalf("ReadAll(Attachments[0].Data) error = %v", err)
+			}
+			if string(got) != "raw-payload" {
+				t.Errorf("Attachments[0].Data = %q, want %q", string(got), "raw-payload")
+			}
+		})
+	}
+}
+
+func TestParseEmailMultipartMixedRejectsUnknownMultipartWithAttachmentDisposition(t *testing.T) {
+	eml := "From: sender@example.com\r\n" +
+		"To: recipient@example.com\r\n" +
+		"Subject: Signed Part\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/mixed; boundary=\"mix\"\r\n" +
+		"\r\n" +
+		"--mix\r\n" +
+		"Content-Type: multipart/signed; boundary=\"sig\"\r\n" +
+		"Content-Disposition: attachment; filename=\"signed.eml\"\r\n" +
+		"\r\n" +
+		"--sig\r\n" +
+		"Content-Type: text/plain\r\n" +
+		"\r\n" +
+		"signed body\r\n" +
+		"--sig--\r\n" +
+		"--mix--\r\n"
+
+	_, err := ParseEmail(bytes.NewReader([]byte(eml)))
+	if err == nil {
+		t.Fatal("ParseEmail() expected error for unknown nested multipart, got nil")
+	}
+	if !strings.Contains(err.Error(), "unknown multipart/mixed nested mime type: multipart/signed") {
+		t.Errorf("ParseEmail() error = %v, want unknown multipart/mixed nested mime type: multipart/signed", err)
+	}
+}
