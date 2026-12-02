@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -26,6 +27,7 @@ const (
 	contentTypeMultipartMixed       = "multipart/mixed"
 	contentTypeMultipartAlternative = "multipart/alternative"
 	contentTypeMultipartRelated     = "multipart/related"
+	contentTypeMessageRFC822        = "message/rfc822"
 	contentTypeTextHtml             = "text/html"
 	contentTypeTextPlain            = "text/plain"
 	contentTypeTextEnriched         = "text/enriched"
@@ -454,8 +456,8 @@ func parseMultipartMixed(msg io.Reader, boundary string) (textBody, htmlBody str
 			}
 
 			htmlBody += strings.TrimSuffix(string(ppContent[:]), "\n")
-		} else if isAttachment(part) {
-			at, err := decodeAttachment(part)
+		} else if isAttachment(contentType, part) {
+			at, err := decodeAttachment(contentType, part)
 			if err != nil {
 				return textBody, htmlBody, attachments, embeddedFiles, err
 			}
@@ -549,11 +551,22 @@ func decodeEmbeddedFile(part *multipart.Part) (ef EmbeddedFile, err error) {
 	return
 }
 
-func isAttachment(part *multipart.Part) bool {
-	return part.FileName() != ""
+func isAttachment(contentType string, part *multipart.Part) bool {
+	if strings.HasPrefix(contentType, "multipart/") {
+		return false
+	}
+	if part.FileName() != "" || contentType == contentTypeMessageRFC822 {
+		return true
+	}
+	cd := part.Header.Get("Content-Disposition")
+	if cd == "" {
+		return false
+	}
+	disposition, _, err := mime.ParseMediaType(cd)
+	return (err == nil || errors.Is(err, mime.ErrInvalidMediaParameter)) && disposition == "attachment"
 }
 
-func decodeAttachment(part *multipart.Part) (at Attachment, err error) {
+func decodeAttachment(contentType string, part *multipart.Part) (at Attachment, err error) {
 	filename := decodeMimeSentence(part.FileName())
 	decoded, err := decodePartContent(part)
 	if err != nil {
@@ -562,7 +575,7 @@ func decodeAttachment(part *multipart.Part) (at Attachment, err error) {
 
 	at.Filename = filename
 	at.Data = decoded
-	at.ContentType = strings.Split(part.Header.Get("Content-Type"), ";")[0]
+	at.ContentType = contentType
 
 	return
 }
